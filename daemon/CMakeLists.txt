@@ -7,6 +7,7 @@ add_executable(ds4linux-daemon
     src/input_device.cpp
     src/virtual_device.cpp
     src/device_manager.cpp
+    src/bridge_server.cpp
 )
 
 target_include_directories(ds4linux-daemon PRIVATE

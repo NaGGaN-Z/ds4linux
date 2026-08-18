@@ -6,11 +6,15 @@
 
 #include <ds4linux/profile.h>
 
+#include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 
 namespace ds4linux::daemon {
+
+class BridgeServer;
 
 /// Holds the state for a single controller slot.
 struct ControllerSlot {
@@ -19,13 +23,17 @@ struct ControllerSlot {
     std::unique_ptr<InputDevice>   physical_touchpad; // touchpad
     std::unique_ptr<InputDevice>   physical_motion;   // motion sensors
 
-    // Virtual output devices
+    // Virtual output devices (skipped entirely in gadget-bridge mode)
     std::unique_ptr<VirtualDevice>   virtual_dev;
     std::unique_ptr<VirtualTouchpad> virtual_touchpad;
     std::unique_ptr<VirtualMotion>   virtual_motion;
 
     // Accumulated DS4 gamepad state (packed into HID report on SYN_REPORT)
     DS4InputState ds4_state;
+
+    // Bridge-mode per-session serializer counters
+    std::uint8_t bridge_frame_ctr = 0;
+    std::uint8_t bridge_touch_ctr = 0;
 
     Profile     profile;
     std::string evdev_path;          // gamepad event node path
@@ -58,6 +66,17 @@ public:
     /// Set profile on a slot (by evdev path).
     void set_profile(const std::string& evdev_path, const Profile& p);
 
+    /// Gadget-bridge mode (E3): route input to the bridge instead of virtual
+    /// devices, and accept output (rumble/lightbar) from the bridge socket.
+    void enable_bridge(BridgeServer* bridge) noexcept { bridge_ = bridge; }
+
+    /// Apply a DS4 output report (id 0x05) received from the gadget shim.
+    /// Called from the bridge thread — guards against main-thread slot churn.
+    void apply_bridge_output(const std::uint8_t* data, std::size_t len);
+
+    /// Send PAD_INFO frames for all open slots (bridge connected / pad added).
+    void bridge_announce_slots();
+
     /// Access all active slots (for status queries).
     [[nodiscard]] const auto& slots() const noexcept { return slots_; }
 
@@ -65,6 +84,8 @@ private:
     void open_slot(const std::string& evdev_path);
     void close_slot(const std::string& evdev_path);
 
+    BridgeServer* bridge_ = nullptr;
+    std::mutex    bridge_out_mtx_; // bridge output cb vs close_slot/scan races
     std::unordered_map<std::string, ControllerSlot> slots_;
 };
 

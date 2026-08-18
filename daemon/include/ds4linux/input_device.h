@@ -1,6 +1,7 @@
 #pragma once
 // ds4linux::daemon — Physical input device abstraction (libevdev + hidraw)
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -47,6 +48,10 @@ public:
     /// Connection type (USB / BT).
     [[nodiscard]] ConnectionType connection() const noexcept;
 
+    /// Pad MAC address from evdev uniq ("aa:bb:cc:dd:ee:ff"), 6 bytes;
+    /// zero-filled when unavailable. hid-playstation fills uniq on USB too.
+    [[nodiscard]] std::array<std::uint8_t, 6> mac() const;
+
     /// Read one event from the device.  Returns false if no event is pending.
     /// Calls `handler` for every input_event consumed.
     using EventHandler = std::function<void(std::uint16_t type,
@@ -70,6 +75,9 @@ public:
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
+
+    // Transport-aware DualSense output writer (combined persistent report).
+    bool send_dualsense_output();
 };
 
 } // namespace ds4linux::daemon

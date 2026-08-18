@@ -247,9 +247,12 @@ VirtualDevice& VirtualDevice::operator=(VirtualDevice&&) noexcept = default;
 
 int VirtualDevice::fd() const noexcept { return impl_->fd; }
 
-// ── send_report: pack DS4InputState → 64-byte HID report → UHID_INPUT2 ──────
+// ── pack_input_report: DS4InputState → 64-byte report (shared UHID/bridge) ──
 
-void VirtualDevice::send_report(const DS4InputState& s) {
+void VirtualDevice::pack_input_report(const DS4InputState& s,
+                                      std::uint8_t report[64],
+                                      std::uint8_t& frame_counter,
+                                      std::uint8_t& touch_counter) {
     // DS4 USB Input Report layout (64 bytes, report ID 0x01):
     //
     //  Byte  0: Report ID = 0x01
@@ -266,7 +269,7 @@ void VirtualDevice::send_report(const DS4InputState& s) {
     //  Byte  12: Battery level
     //  Bytes 13–63: IMU, touchpad, vendor data (zeroed)
 
-    std::uint8_t report[kDS4ReportSize]{};
+    std::memset(report, 0, 64);
 
     report[0] = 0x01;                       // Report ID
 
@@ -297,8 +300,8 @@ void VirtualDevice::send_report(const DS4InputState& s) {
     // Byte 7: PS + Touchpad + 6-bit counter
     report[7] = (s.ps       ? (1u << 0) : 0)
               | (s.touchpad ? (1u << 1) : 0)
-              | ((impl_->counter & 0x3F) << 2);
-    impl_->counter = (impl_->counter + 1) & 0x3F;
+              | ((frame_counter & 0x3F) << 2);
+    frame_counter = (frame_counter + 1) & 0x3F;
 
     // Triggers
     report[8] = s.l2;
@@ -326,7 +329,7 @@ void VirtualDevice::send_report(const DS4InputState& s) {
     //                [36] X low 8, [37] X high 4 | Y low 4, [38] Y high 8
     //   bytes 39-42: touch point 2 (unused, marked inactive)
     report[33] = 0x00;
-    report[34] = impl_->touch_counter++;
+    report[34] = touch_counter++;
     if (s.touch_active) {
         report[35] = s.touch_id & 0x7F;
         report[36] = static_cast<std::uint8_t>(s.touch_x & 0xFF);
@@ -336,6 +339,11 @@ void VirtualDevice::send_report(const DS4InputState& s) {
         report[35] = 0x80; // no touch: bit 7 set
     }
     report[39] = 0x80; // touch point 2: inactive
+}
+
+void VirtualDevice::send_report(const DS4InputState& s) {
+    std::uint8_t report[kDS4ReportSize]{};
+    pack_input_report(s, report, impl_->counter, impl_->touch_counter);
 
     // ── Dispatch via UHID_INPUT2 ─────────────────────────────────────────────
     struct uhid_event ev{};

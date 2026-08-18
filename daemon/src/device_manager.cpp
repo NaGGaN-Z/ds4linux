@@ -2,6 +2,7 @@
 
 #include "ds4linux/device_manager.h"
 #include "ds4linux/constants.h"
+#include "ds4linux/bridge_server.h"
 
 #include <cerrno>
 #include <cstring>
@@ -225,8 +226,9 @@ void DeviceManager::scan() {
                 try {
                     it->second.physical_touchpad =
                         std::make_unique<InputDevice>(tp_path, /*grab=*/true);
-                    it->second.virtual_touchpad =
-                        std::make_unique<VirtualTouchpad>();
+                    if (!bridge_) // no uinput ghost in bridge mode
+                        it->second.virtual_touchpad =
+                            std::make_unique<VirtualTouchpad>();
                     std::cout << "[ds4linux] Touchpad active: " << tp_path << "\n";
                 } catch (const std::exception& ex) {
                     std::cerr << "[ds4linux] Could not open touchpad "
@@ -236,11 +238,16 @@ void DeviceManager::scan() {
 
             if (!mo_path.empty()) {
                 try {
-                    it->second.physical_motion =
-                        std::make_unique<InputDevice>(mo_path, /*grab=*/true);
-                    it->second.virtual_motion =
-                        std::make_unique<VirtualMotion>();
-                    std::cout << "[ds4linux] Motion sensors active: " << mo_path << "\n";
+                    // Bridge mode: no motion uinput ghost either — the DS4
+                    // report carries no IMU bytes (same as the uhid path).
+                    if (!bridge_) {
+                        it->second.physical_motion =
+                            std::make_unique<InputDevice>(mo_path, /*grab=*/true);
+                        it->second.virtual_motion =
+                            std::make_unique<VirtualMotion>();
+                        std::cout << "[ds4linux] Motion sensors active: "
+                                  << mo_path << "\n";
+                    }
                 } catch (const std::exception& ex) {
                     std::cerr << "[ds4linux] Could not open motion "
                               << mo_path << ": " << ex.what() << "\n";
@@ -250,6 +257,8 @@ void DeviceManager::scan() {
             ++opened;
         }
     }
+
+    if (bridge_) bridge_announce_slots();
 
     std::cout << "[ds4linux] Scan complete — " << opened
               << " controller(s) found, " << slots_.size()
@@ -287,7 +296,7 @@ void DeviceManager::translate_events() {
 
     for (auto& [path, slot] : slots_) {
         // ── Gamepad events (physical → DS4 HID report) ──────────────────
-        if (slot.physical && slot.virtual_dev) {
+        if (slot.physical && (slot.virtual_dev || bridge_)) {
             bool ok = slot.physical->read_events(
                 [&](std::uint16_t type, std::uint16_t code, std::int32_t value) {
                     auto& s = slot.ds4_state;
@@ -324,7 +333,14 @@ void DeviceManager::translate_events() {
                         }
                     } else if (type == EV_SYN && code == SYN_REPORT) {
                         // Flush: pack accumulated state and send HID report
-                        slot.virtual_dev->send_report(s);
+                        if (bridge_) {
+                            std::uint8_t rpt[64];
+                            VirtualDevice::pack_input_report(
+                                s, rpt, slot.bridge_frame_ctr, slot.bridge_touch_ctr);
+                            bridge_->send_input(rpt);
+                        } else {
+                            slot.virtual_dev->send_report(s);
+                        }
                     }
                 }
             );
@@ -334,6 +350,7 @@ void DeviceManager::translate_events() {
         }
 
         // ── UHID output events (rumble/LED from applications → physical) ─
+        // Bridge mode: output arrives from the bridge socket instead.
         if (slot.virtual_dev && slot.physical) {
             auto out = slot.virtual_dev->process_output();
             if (out.heavy >= 0) {
@@ -346,8 +363,10 @@ void DeviceManager::translate_events() {
             }
         }
 
-        // ── Touchpad events (pass through directly via uinput) ──────────
-        if (slot.physical_touchpad && slot.virtual_touchpad) {
+        // ── Touchpad events ──────────────────────────────────────────────
+        // uhid path: pass through via uinput + push report.
+        // bridge path: accumulate into ds4_state + push INPUT frame only.
+        if (slot.physical_touchpad) {
             slot.physical_touchpad->read_events(
                 [&](std::uint16_t type, std::uint16_t code, std::int32_t value) {
                     auto& s = slot.ds4_state;
@@ -372,18 +391,25 @@ void DeviceManager::translate_events() {
                     }
 
                     if (type == EV_SYN) {
-                        slot.virtual_touchpad->syn();
                         // Push a report immediately: touch motion must reach
                         // the game without waiting for gamepad-node activity.
-                        if (slot.virtual_dev) slot.virtual_dev->send_report(s);
-                    } else {
+                        if (bridge_) {
+                            std::uint8_t rpt[64];
+                            VirtualDevice::pack_input_report(
+                                s, rpt, slot.bridge_frame_ctr, slot.bridge_touch_ctr);
+                            bridge_->send_input(rpt);
+                        } else {
+                            slot.virtual_touchpad->syn();
+                            if (slot.virtual_dev) slot.virtual_dev->send_report(s);
+                        }
+                    } else if (!bridge_) {
                         slot.virtual_touchpad->emit(type, code, value);
                     }
                 }
             );
         }
 
-        // ── Motion events (pass through directly via uinput) ────────────
+        // ── Motion events (uinput passthrough — uhid path only) ─────────
         if (slot.physical_motion && slot.virtual_motion) {
             slot.physical_motion->read_events(
                 [&](std::uint16_t type, std::uint16_t code, std::int32_t value) {
@@ -418,16 +444,21 @@ void DeviceManager::open_slot(const std::string& evdev_path) {
         ControllerSlot slot;
         slot.evdev_path = evdev_path;
         slot.physical   = std::make_unique<InputDevice>(evdev_path, /*grab=*/true);
-        slot.virtual_dev = std::make_unique<VirtualDevice>();
+        if (!bridge_) // gadget-bridge mode: no uhid device, input goes to socket
+            slot.virtual_dev = std::make_unique<VirtualDevice>();
 
         std::cout << "[ds4linux] Opened controller: "
                   << slot.physical->name()
-                  << " @ " << evdev_path << "\n";
+                  << " @ " << evdev_path
+                  << (bridge_ ? " (bridge mode)\n" : "\n");
 
-        // Apply default lightbar color
-        slot.physical->set_lightbar(slot.profile.lightbar_color.r,
-                                    slot.profile.lightbar_color.g,
-                                    slot.profile.lightbar_color.b);
+        // Apply default lightbar color (uhid path only — in bridge mode the
+        // game owns the lightbar through the gadget output path).
+        if (!bridge_) {
+            slot.physical->set_lightbar(slot.profile.lightbar_color.r,
+                                        slot.profile.lightbar_color.g,
+                                        slot.profile.lightbar_color.b);
+        }
 
         slots_.emplace(evdev_path, std::move(slot));
     } catch (const std::exception& ex) {
@@ -437,7 +468,43 @@ void DeviceManager::open_slot(const std::string& evdev_path) {
 }
 
 void DeviceManager::close_slot(const std::string& evdev_path) {
+    // Bridge thread may be walking the slots from apply_bridge_output — the
+    // mutex makes slot teardown atomic against it.
+    std::lock_guard<std::mutex> lk(bridge_out_mtx_);
+    if (bridge_ && slots_.count(evdev_path)) bridge_->send_pad_gone();
     slots_.erase(evdev_path);
+}
+
+// ── Gadget bridge (E3) ───────────────────────────────────────────────────────
+
+void DeviceManager::apply_bridge_output(const std::uint8_t* data, std::size_t len) {
+    // DS4 USB Output Report 0x05 (same decode as the UHID_OUTPUT handler):
+    //   [0]=0x05 [1]=valid_flag0 [2]=valid_flag1
+    //   [4]=right/weak motor [5]=left/strong motor [6..8]=LED RGB
+    if (len < 9 || data[0] != 0x05) return;
+    const std::uint8_t flags = data[1];
+
+    std::lock_guard<std::mutex> lk(bridge_out_mtx_);
+    for (auto& [path, slot] : slots_) {
+        if (!slot.physical) continue;
+        if (flags & 0x01) {
+            slot.physical->set_rumble(data[5], data[4]); // heavy, light
+        }
+        if (flags & 0x02) {
+            slot.physical->set_lightbar(data[6], data[7], data[8]);
+        }
+        break; // single-pad v0.2: first slot wins
+    }
+}
+
+void DeviceManager::bridge_announce_slots() {
+    if (!bridge_) return;
+    for (auto& [path, slot] : slots_) {
+        if (!slot.physical) continue;
+        auto mac = slot.physical->mac();
+        bridge_->send_pad_info(slot.physical->connection() == ConnectionType::USB,
+                               mac.data());
+    }
 }
 
 } // namespace ds4linux::daemon

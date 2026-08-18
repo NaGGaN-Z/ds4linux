@@ -71,6 +71,13 @@ public:
     /// Pack the DS4 input state into an HID report and dispatch via UHID.
     void send_report(const DS4InputState& state);
 
+    /// Pack state into a 64-byte DS4 USB input report WITHOUT dispatch.
+    /// Used by the gadget-bridge path (report goes to the socket instead
+    /// of UHID). Counters are per-session state owned by the caller.
+    static void pack_input_report(const DS4InputState& s, std::uint8_t out[64],
+                                  std::uint8_t& frame_counter,
+                                  std::uint8_t& touch_counter);
+
     /// Read and process pending UHID output/feature events.
     /// Call this when the UHID fd is readable.
     RumbleOutput process_output();
