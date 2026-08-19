@@ -173,6 +173,16 @@ void DeviceManager::scan() {
                 }
             }
 
+            // Skip the GADGET DS4 (E3): the gadget-shim raises a real USB
+            // device 054c:09cc on dummy_hcd — same VID/PID family as physical
+            // pads. Grabbing it creates an input loop (gadget reads itself).
+            // Marker: the canonical sysfs path contains "dummy_hcd".
+            auto phys_path = get_physical_id(entry.path().string());
+            if (phys_path.find("dummy_hcd") != std::string::npos) {
+                ::close(fd);
+                continue;
+            }
+
             NodeInfo::Type type = NodeInfo::Other;
             if (is_gamepad_node(fd))       type = NodeInfo::Gamepad;
             else if (is_touchpad_node(fd)) type = NodeInfo::Touchpad;
@@ -483,6 +493,11 @@ void DeviceManager::apply_bridge_output(const std::uint8_t* data, std::size_t le
     //   [4]=right/weak motor [5]=left/strong motor [6..8]=LED RGB
     if (len < 9 || data[0] != 0x05) return;
     const std::uint8_t flags = data[1];
+    std::cout << "[bridge] OUTPUT flags=0x" << std::hex << int(flags)
+              << std::dec << " weak=" << int(data[4])
+              << " strong=" << int(data[5])
+              << " rgb=" << int(data[6]) << "," << int(data[7])
+              << "," << int(data[8]) << "\n";
 
     std::lock_guard<std::mutex> lk(bridge_out_mtx_);
     for (auto& [path, slot] : slots_) {
@@ -504,6 +519,10 @@ void DeviceManager::bridge_announce_slots() {
         auto mac = slot.physical->mac();
         bridge_->send_pad_info(slot.physical->connection() == ConnectionType::USB,
                                mac.data());
+        // Initial lightbar (DS4 player-1 blue): without it the pad stays dark
+        // from boot until the game's first output report (2026-08-19). The
+        // game recolors it with its first SET_REPORT anyway.
+        slot.physical->set_lightbar(0, 0, 255);
     }
 }
 
