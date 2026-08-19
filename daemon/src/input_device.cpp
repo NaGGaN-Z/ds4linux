@@ -218,26 +218,29 @@ int InputDevice::open_hidraw() const {
 // 2026-08-18). USB report 0x02 is 63 bytes; Bluetooth report 0x31 is 78
 // bytes and needs seq + tag + CRC32 (seed 0xA2) over the first 74 bytes.
 //
-//   common fields (USB offset / BT = USB+3):
+//   common fields (BT absolute = USB absolute + 2: USB common@1, BT common@3
+//   after id@0/seq@1/tag@2 — kernel dualsense_output_report_bt):
 //     flag0: 0x02 HAPTICS_SELECT        flag1: 0x04 lightbar enable
-//     flag2@39 (USB): 0x04 COMPATIBLE_VIBRATION2 — the v2-pad rumble switch
-//     [3] motor_right (weak)  [4] motor_left (strong)  [45..47] RGB
+//     flag2@41 (BT): 0x04 COMPATIBLE_VIBRATION2 — the v2-pad rumble switch
+//     [5] motor_right (weak)  [6] motor_left (strong)  [47..49] RGB
 //
 // The old 48-byte writes were never physically verified: truncated lightbar,
 // zero rumble. Also: rumble and lightbar must ride ONE combined report with
 // persistent state (a partial report zeroes the other effect ~4 ms later),
 // mirroring the kernel's output_worker model.
 
-static std::uint32_t crc32_update(std::uint32_t crc, const std::uint8_t* data,
+static std::uint32_t crc32_le_raw(std::uint32_t crc, const std::uint8_t* data,
                                   std::size_t len) {
-    // reflected poly 0xEDB88320 — same as kernel crc32_le / zlib
-    crc = ~crc;
+    // kernel crc32_le semantics: reflected poly 0xEDB88320, NO pre/post
+    // inversion. Kernel BT output: crc = ~crc32_le(crc32_le(0xFFFFFFFF,
+    // &seed 0xA2, 1), buf, 74). (2026-08-19: the old double-inverted
+    // crc32_update produced a different value — pad dropped every report.)
     for (std::size_t i = 0; i < len; ++i) {
         crc ^= data[i];
         for (int k = 0; k < 8; ++k)
             crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
     }
-    return ~crc;
+    return crc;
 }
 
 bool InputDevice::send_dualsense_output() {
@@ -270,20 +273,20 @@ bool InputDevice::send_dualsense_output() {
     st.bt_seq = static_cast<std::uint8_t>((st.bt_seq + 1) & 0x0F);
     buf[2] = 0x10;
     if (st.rumble_valid) {
-        buf[1 + 3]  = 0x02;  // flag0
-        buf[39 + 3] = 0x04;  // flag2 (COMPATIBLE_VIBRATION2)
-        buf[3 + 3]  = st.weak;
-        buf[4 + 3]  = st.strong;
+        buf[3]  = 0x02;  // flag0 (HAPTICS_SELECT)
+        buf[5]  = st.weak;   // motor_right
+        buf[6]  = st.strong; // motor_left
+        buf[41] = 0x04;  // flag2 (COMPATIBLE_VIBRATION2)
     }
     if (st.light_valid) {
-        buf[2 + 3]  = 0x04;  // flag1
-        buf[45 + 3] = st.r;
-        buf[46 + 3] = st.g;
-        buf[47 + 3] = st.b;
+        buf[4]  = 0x04;  // flag1 (LIGHTBAR_CONTROL_ENABLE)
+        buf[47] = st.r;
+        buf[48] = st.g;
+        buf[49] = st.b;
     }
     std::uint8_t seed = 0xA2;
-    std::uint32_t crc = crc32_update(0xFFFFFFFF, &seed, 1);
-    crc = crc32_update(crc, buf, 74);
+    std::uint32_t crc = crc32_le_raw(0xFFFFFFFFu, &seed, 1);
+    crc = ~crc32_le_raw(crc, buf, 74);
     buf[74] = static_cast<std::uint8_t>(crc & 0xFF);
     buf[75] = static_cast<std::uint8_t>((crc >> 8) & 0xFF);
     buf[76] = static_cast<std::uint8_t>((crc >> 16) & 0xFF);
