@@ -66,6 +66,14 @@ public:
     /// Set lightbar color via hidraw.
     bool set_lightbar(std::uint8_t r, std::uint8_t g, std::uint8_t b);
 
+    /// Stage-only variants: update the combined DualSense output state
+    /// WITHOUT transmitting; flush_output() sends ONE combined report.
+    /// Use when several fields change per frame (gradients) — one report
+    /// per frame instead of one per setter (visible flicker otherwise).
+    void stage_lightbar(std::uint8_t r, std::uint8_t g, std::uint8_t b);
+    void stage_rumble(std::uint8_t heavy, std::uint8_t light);
+    bool flush_output();
+
     /// Set rumble motors via hidraw.
     bool set_rumble(std::uint8_t heavy, std::uint8_t light);
 

@@ -5,9 +5,12 @@
 #include "ds4linux/bridge_server.h"
 
 #include <cerrno>
+#include <chrono>
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <iostream>
+#include <thread>
 
 #include <libevdev/libevdev.h>
 #include <fcntl.h>
@@ -16,6 +19,32 @@
 #include <unistd.h>
 
 namespace fs = std::filesystem;
+
+namespace {
+
+// HSV → RGB (h: 0..360, s/v: 0..1). Classic sector interpolation.
+struct Rgb8 { std::uint8_t r, g, b; };
+
+Rgb8 hsv_to_rgb(float h, float s, float v) {
+    const float c  = v * s;
+    const float hp = std::fmod(h / 60.0f, 6.0f);
+    const float x  = c * (1.0f - std::fabs(std::fmod(hp, 2.0f) - 1.0f));
+    const float m  = v - c;
+    float r = 0, g = 0, b = 0;
+    if      (hp < 1) { r = c; g = x; }
+    else if (hp < 2) { r = x; g = c; }
+    else if (hp < 3) { g = c; b = x; }
+    else if (hp < 4) { g = x; b = c; }
+    else if (hp < 5) { r = x; b = c; }
+    else             { r = c; b = x; }
+    return {
+        static_cast<std::uint8_t>((r + m) * 255.0f),
+        static_cast<std::uint8_t>((g + m) * 255.0f),
+        static_cast<std::uint8_t>((b + m) * 255.0f),
+    };
+}
+
+} // namespace
 
 namespace ds4linux::daemon {
 
@@ -519,10 +548,28 @@ void DeviceManager::bridge_announce_slots() {
         auto mac = slot.physical->mac();
         bridge_->send_pad_info(slot.physical->connection() == ConnectionType::USB,
                                mac.data());
-        // Initial lightbar (DS4 player-1 blue): without it the pad stays dark
-        // from boot until the game's first output report (2026-08-19). The
-        // game recolors it with its first SET_REPORT anyway.
-        slot.physical->set_lightbar(0, 0, 255);
+        // Init indicator (three beats): (1) light rumble touch, (2) smooth
+        // HSV hue sweep red→blue — ONE combined output report per frame via
+        // stage/flush (a report per setter flickers), (3) hard rumble hit
+        // as the final "ready" cue. The game recolors/overrides with its
+        // first SET_REPORT anyway.
+        slot.physical->set_rumble(40, 40);
+        for (int i = 0; i <= 60; ++i) {
+            const float t   = static_cast<float>(i) / 60.0f;
+            const float hue = 240.0f * t; // 0°(red) → 240°(blue)
+            const auto rgb = hsv_to_rgb(hue, 1.0f, 1.0f);
+            const auto rum = static_cast<std::uint8_t>(40.0f * (1.0f - t));
+            slot.physical->stage_lightbar(rgb.r, rgb.g, rgb.b);
+            slot.physical->stage_rumble(rum, rum);
+            slot.physical->flush_output();
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        // Hard hit: full rumble ~200 ms, then silence.
+        slot.physical->stage_rumble(255, 255);
+        slot.physical->flush_output();
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        slot.physical->stage_rumble(0, 0);
+        slot.physical->flush_output();
     }
 }
 

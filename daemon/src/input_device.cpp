@@ -320,6 +320,31 @@ bool InputDevice::set_lightbar(std::uint8_t r, std::uint8_t g, std::uint8_t b) {
     }
 }
 
+void InputDevice::stage_lightbar(std::uint8_t r, std::uint8_t g, std::uint8_t b) {
+    // State-only update (no transmit) — pair with flush_output().
+    impl_->ds_out.light_valid = true;
+    impl_->ds_out.r = r;
+    impl_->ds_out.g = g;
+    impl_->ds_out.b = b;
+}
+
+void InputDevice::stage_rumble(std::uint8_t heavy, std::uint8_t light) {
+    impl_->ds_out.rumble_valid = true;
+    impl_->ds_out.strong = heavy;
+    impl_->ds_out.weak   = light;
+}
+
+bool InputDevice::flush_output() {
+    if (impl_->hidraw_fd_ < 0) {
+        impl_->hidraw_fd_ = open_hidraw();
+    }
+    if (impl_->hidraw_fd_ < 0) return false;
+    if (impl_->model_ != ControllerModel::DualSense &&
+        impl_->model_ != ControllerModel::DualSenseEdge)
+        return false; // stage/flush is DualSense-only for now
+    return send_dualsense_output();
+}
+
 bool InputDevice::set_rumble(std::uint8_t heavy, std::uint8_t light) {
     if (impl_->hidraw_fd_ < 0) {
         impl_->hidraw_fd_ = open_hidraw();
