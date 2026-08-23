@@ -35,12 +35,17 @@ struct DS4InputState {
     bool ps       = false;    // PS/Home button
     bool touchpad = false;    // Touchpad click
 
-    // Touch point 1 (from physical touchpad evdev node, 12-bit sensor coords)
-    bool touch_active = false;
-    bool touch_down = false; // BTN_TOUCH level (sensor truth); touch_active is the debounced report state
-    std::uint8_t touch_id = 0;
-    std::uint16_t touch_x = 0;
-    std::uint16_t touch_y = 0;
+    // Touch points (from physical touchpad evdev node, 12-bit sensor coords).
+    // Two slots max — the DS4 report protocol carries exactly two points
+    // (bytes 35-38 and 39-42); the DualSense sensor reports two as well.
+    struct TouchPoint {
+        bool occupied = false; // MT slot has a finger (per-slot tracking id >= 0)
+        std::uint8_t id = 0;
+        std::uint16_t x = 0;
+        std::uint16_t y = 0;
+    };
+    TouchPoint touch[2];
+    bool touch_down = false; // BTN_TOUCH level (sensor truth): any contact
 
     std::uint8_t l2 = 0;     // L2 trigger analog (0–255)
     std::uint8_t r2 = 0;     // R2 trigger analog (0–255)

@@ -330,19 +330,21 @@ void VirtualDevice::pack_input_report(const DS4InputState& s,
     //   bytes 39-42: touch point 2 (unused, marked inactive)
     report[33] = 0x01; // num_touch_reports: hid-playstation parses this as the COUNT of touch packets (0x00 silences the touchpad node; games read fingers from 35+ regardless)
     report[34] = touch_counter++;
-    if (s.touch_active) {
-        // Stable finger id: the DS5 sensor runs a lifetime monotonic touch
-        // counter (grows past 100+, wraps at 0x7F) — passing it through makes
-        // libinput see a brand-new finger every frame ("touch jump" discards).
-        // DS4 semantics: any constant low id while the finger is down.
-        report[35] = 0x01;
-        report[36] = static_cast<std::uint8_t>(s.touch_x & 0xFF);
-        report[37] = static_cast<std::uint8_t>(((s.touch_y & 0x0F) << 4) | ((s.touch_x >> 8) & 0x0F));
-        report[38] = static_cast<std::uint8_t>((s.touch_y >> 4) & 0xFF);
-    } else {
-        report[35] = 0x80; // no touch: bit 7 set
+    // Two touch points (DS4 report protocol): slot semantics — stable low id
+    // while occupied (the DS5 sensor runs a lifetime monotonic touch counter;
+    // passing it through makes libinput see a new finger every frame).
+    const std::uint8_t pt_off[2] = {35, 39};
+    for (int i = 0; i < 2; ++i) {
+        const auto& tp = s.touch[i];
+        if (tp.occupied) {
+            report[pt_off[i]]     = static_cast<std::uint8_t>(0x01 + i); // stable slot id
+            report[pt_off[i] + 1] = static_cast<std::uint8_t>(tp.x & 0xFF);
+            report[pt_off[i] + 2] = static_cast<std::uint8_t>(((tp.y & 0x0F) << 4) | ((tp.x >> 8) & 0x0F));
+            report[pt_off[i] + 3] = static_cast<std::uint8_t>((tp.y >> 4) & 0xFF);
+        } else {
+            report[pt_off[i]] = 0x80; // no touch: bit 7 set
+        }
     }
-    report[39] = 0x80; // touch point 2: inactive
 }
 
 void VirtualDevice::send_report(const DS4InputState& s) {

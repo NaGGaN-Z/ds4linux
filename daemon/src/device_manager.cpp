@@ -481,41 +481,46 @@ void DeviceManager::translate_events() {
                 [&](std::uint16_t type, std::uint16_t code, std::int32_t value) {
                     auto& s = slot.ds4_state;
 
-                    // Accumulate touch state for the DS4 HID report.
+                    // Accumulate per-slot touch state for the DS4 HID report.
+                    // MT protocol type B: events arrive for the CURRENT slot
+                    // (ABS_MT_SLOT switches it); two slots max (DS4 protocol
+                    // carries two points, bytes 35-38 / 39-42).
+                    static thread_local int cur_slot = 0;
                     if (type == EV_ABS) {
                         switch (code) {
+                        case ABS_MT_SLOT:
+                            cur_slot = (value >= 0 && value <= 1) ? value : 0;
+                            break;
                         case ABS_MT_POSITION_X:
                             // DS5 sensor 0..1919 == DS4 field — pass through
-                            s.touch_x = static_cast<std::uint16_t>(value & 0x0FFF);
+                            s.touch[cur_slot].x = static_cast<std::uint16_t>(value & 0x0FFF);
                             break;
                         case ABS_MT_POSITION_Y:
                             // DS5 sensor Y is 0..1079; the DS4 report field
                             // (and hid-playstation DS4 node) is 0..941 —
                             // rescale, else vertical drifts and jumps
-                            s.touch_y = static_cast<std::uint16_t>(
+                            s.touch[cur_slot].y = static_cast<std::uint16_t>(
                                 (static_cast<std::int64_t>(value < 0 ? 0 : value)
                                  * 941 + 539) / 1079);
                             break;
                         case ABS_MT_TRACKING_ID:
-                            if (g_touch_trace) std::cerr << "[tt] TRACKING_ID " << value << std::endl;
-                            // Hysteresis: the DS5 sensor emits TRACKING_ID=-1
-                            // BEFORE BTN_TOUCH=0 at the end of a stroke, and
-                            // emits the next id BEFORE BTN_TOUCH=1 at the
-                            // start. Trust ONLY BTN_TOUCH for the up/down
-                            // edge; the id alone must not drop the finger
-                            // mid-stroke (it did -> slot churn -> libinput
-                            // "touch jump" discards -> jerky cursor).
-                            if (value >= 0) {
-                                s.touch_id = static_cast<std::uint8_t>(value & 0x7F);
-                                if (s.touch_down) s.touch_active = true;
-                            }
+                            if (g_touch_trace) std::cerr << "[tt] TRACKING_ID slot=" << cur_slot << " id=" << value << std::endl;
+                            // Trust ONLY BTN_TOUCH for the all-fingers-up edge
+                            // (sensor emits id=-1 before BTN_TOUCH=0 and the
+                            // next id before BTN_TOUCH=1). Per slot: id>=0
+                            // marks the slot occupied while any touch is down.
+                            s.touch[cur_slot].id = static_cast<std::uint8_t>(value & 0x7F);
+                            s.touch[cur_slot].occupied = (value >= 0);
                             break;
                         }
                     } else if (type == EV_KEY) {
                         if (code == BTN_TOUCH) {
                             if (g_touch_trace) std::cerr << "[tt] BTN_TOUCH " << value << std::endl;
-                            s.touch_active = (value != 0);
                             s.touch_down = (value != 0);
+                            if (!s.touch_down) {
+                                s.touch[0].occupied = false;
+                                s.touch[1].occupied = false;
+                            }
                         }
                         else if (code == BTN_LEFT)  s.touchpad     = (value != 0); // touchpad click
                     }
