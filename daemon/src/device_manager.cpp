@@ -48,8 +48,73 @@ Rgb8 hsv_to_rgb(float h, float s, float v) {
 
 namespace ds4linux::daemon {
 
+// ── Conservative input gate ────────────────────────────────────────────────
+// Byte offsets inside the packed DS4 HID input report (report id 0x01):
+//   buttons+hat block: 4..9 (exact diff — no noise there)
+//   axes:              LX@10 LY@11 RX@12 RY@13 L2@14 R2@15 (IMU/ADC noise)
+// A report is forwarded when: any button byte changed, OR any axis left
+// its deadband (k × its adaptive noise floor), OR the tick elapsed
+// (8 ms → ≤125 Hz ceiling). At rest with a still pad the stream stops.
+constexpr int    kGateBtnFrom = 4,  kGateBtnTo = 9;   // inclusive
+constexpr int    kGateAxFrom  = 10, kGateAxTo  = 15;  // inclusive
+constexpr float  kGateNoiseK  = 3.0f;  // deadband = 3× measured noise
+constexpr float  kGateMinFloor = 2.0f; // never trust an EMA below this
+constexpr long   kGateTickMs  = 8;     // coalescing tick
+
+bool gate_should_send(ControllerSlot& slot, const std::uint8_t* rpt,
+                      std::uint8_t len) {
+    if (!slot.gate_enabled) return true;
+    if (len != slot.last_sent_len) { // first frame after start
+        return true;
+    }
+
+    // 1) buttons/hat/dpad: exact diff — always significant
+    for (int i = kGateBtnFrom; i <= kGateBtnTo; ++i) {
+        if (rpt[i] != slot.last_sent[i]) return true;
+    }
+
+    // 2) axes: adaptive deadband vs measured noise floor
+    bool axis_changed = false;
+    for (int a = 0; a < 6; ++a) {
+        const int i = kGateAxFrom + a;
+        const float d = std::fabs(static_cast<float>(rpt[i]) -
+                                  static_cast<float>(slot.last_sent[i]));
+        // track the noise floor (EMA over consecutive reports)
+        slot.axis_ema[a] = 0.9f * slot.axis_ema[a] + 0.1f * d;
+        const float floor_ = std::max(kGateMinFloor, kGateNoiseK * slot.axis_ema[a]);
+        if (d > floor_) axis_changed = true;
+    }
+    if (axis_changed) return true;
+
+    // 3) tick coalescing: keep the link alive at ≤125 Hz even if all is
+    //    quiet (report identical to the last sent one)
+    const long long now = slot.now_ms();
+    if (now - slot.last_send_ms >= kGateTickMs) return true;
+
+    return false;
+}
+
+void gate_mark_sent(ControllerSlot& slot, const std::uint8_t* rpt,
+                    std::uint8_t len, long long sent_at_ms) {
+    std::memcpy(slot.last_sent, rpt, len);
+    slot.last_sent_len = len;
+    slot.last_send_ms = sent_at_ms;
+}
+
+
 DeviceManager::DeviceManager()  = default;
 DeviceManager::~DeviceManager() = default;
+
+long long ControllerSlot::now_ms() const {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+void DeviceManager::set_conservative_gate(bool on) {
+    for (auto& [path, slot] : slots_) slot.gate_enabled = on;
+    conservative_ = on;
+}
 
 // ── Capability helpers ───────────────────────────────────────────────────────
 
@@ -376,7 +441,10 @@ void DeviceManager::translate_events() {
                             std::uint8_t rpt[64];
                             VirtualDevice::pack_input_report(
                                 s, rpt, slot.bridge_frame_ctr, slot.bridge_touch_ctr);
-                            bridge_->send_input(rpt);
+                            if (gate_should_send(slot, rpt, sizeof(rpt))) {
+                                bridge_->send_input(rpt);
+                                gate_mark_sent(slot, rpt, sizeof(rpt), slot.now_ms());
+                            }
                         } else {
                             slot.virtual_dev->send_report(s);
                         }
@@ -482,6 +550,7 @@ void DeviceManager::open_slot(const std::string& evdev_path) {
     try {
         ControllerSlot slot;
         slot.evdev_path = evdev_path;
+        slot.gate_enabled = conservative_; // inherit the daemon-level flag
         slot.physical   = std::make_unique<InputDevice>(evdev_path, /*grab=*/true);
         if (!bridge_) // gadget-bridge mode: no uhid device, input goes to socket
             slot.virtual_dev = std::make_unique<VirtualDevice>();
@@ -522,15 +591,36 @@ void DeviceManager::apply_bridge_output(const std::uint8_t* data, std::size_t le
     //   [4]=right/weak motor [5]=left/strong motor [6..8]=LED RGB
     if (len < 9 || data[0] != 0x05) return;
     const std::uint8_t flags = data[1];
-    std::cout << "[bridge] OUTPUT flags=0x" << std::hex << int(flags)
-              << std::dec << " weak=" << int(data[4])
-              << " strong=" << int(data[5])
-              << " rgb=" << int(data[6]) << "," << int(data[7])
-              << "," << int(data[8]) << "\n";
+    static const bool trace_output = std::getenv("DS4_TRACE_OUTPUT") != nullptr;
+    if (trace_output) {
+        std::cout << "[bridge] OUTPUT flags=0x" << std::hex << int(flags)
+                  << std::dec << " weak=" << int(data[4])
+                  << " strong=" << int(data[5])
+                  << " rgb=" << int(data[6]) << "," << int(data[7])
+                  << "," << int(data[8]) << "\n";
+    }
 
     std::lock_guard<std::mutex> lk(bridge_out_mtx_);
     for (auto& [path, slot] : slots_) {
         if (!slot.physical) continue;
+
+        // Lazy output (conservative profile): skip identical reports and
+        // enforce a 16 ms minimum interval — many games re-send the same
+        // output state at ~5 Hz for no effect.
+        if (conservative_) {
+            if (len <= sizeof(slot.last_out) &&
+                std::memcmp(slot.last_out, data, len) == 0 &&
+                slot.now_ms() - slot.last_out_ms < 250) {
+                break; // identical and recent enough — nothing to do
+            }
+            if (slot.now_ms() - slot.last_out_ms < 16) {
+                break; // too soon after the previous transmission
+            }
+            std::memcpy(slot.last_out, data, len);
+            slot.last_out_len = len;
+            slot.last_out_ms  = slot.now_ms();
+        }
+
         if (flags & 0x01) {
             slot.physical->set_rumble(data[5], data[4]); // heavy, light
         }

@@ -50,11 +50,14 @@ static void epoll_add(int epfd, int fd, uint32_t events = EPOLLIN) {
 
 int main(int argc, char** argv) {
     bool gadget_bridge = false;
+    bool conservative = false;
     std::string bridge_socket = std::string(kBridgeSocketPath);
 
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--gadget-bridge") == 0) {
             gadget_bridge = true;
+        } else if (std::strcmp(argv[i], "--conservative") == 0) {
+            conservative = true;
         } else if (std::strcmp(argv[i], "--bridge-socket") == 0 && i + 1 < argc) {
             bridge_socket = argv[++i];
         } else {
@@ -76,6 +79,11 @@ int main(int argc, char** argv) {
 
     // ── Device manager ───────────────────────────────────────────────────────
     DeviceManager devmgr;
+    if (conservative) {
+        devmgr.set_conservative_gate(true);
+        std::cout << "[ds4linux] conservative gate ON "
+                     "(input: deadband+125Hz tick; at rest the stream stops)\n";
+    }
 
     // ── Gadget bridge (E3 Phase 2) ───────────────────────────────────────────
     static BridgeServer bridge; // static: outlives the loop, stopped at exit

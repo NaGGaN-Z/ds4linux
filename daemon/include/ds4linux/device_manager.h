@@ -35,7 +35,28 @@ struct ControllerSlot {
     std::uint8_t bridge_frame_ctr = 0;
     std::uint8_t bridge_touch_ctr = 0;
 
-    Profile     profile;
+    // ── Conservative gate state (freeze-mitigation profile) ──────────
+    // Gates HID input reports forwarded over the BT bridge: forward on
+    // meaningful change (buttons exact, sticks/triggers deadband) or on
+    // the fixed tick; at rest the stream drops to ~0 instead of a flat
+    // 250 Hz metronome. See ROADMAP "conservative profile".
+    bool        gate_enabled   = false;  // set per daemon flag
+    // last report actually SENT to the bridge (for diffing)
+    std::uint8_t  last_sent[64] = {};
+    std::uint8_t  last_sent_len = 0;
+    // adaptive noise floor: per-byte EMA of |delta| between consecutive
+    // incoming reports (only for stick/axis bytes; buttons use exact diff)
+    float       axis_ema[6]    = {};    // LX,LY,RX,RY,L2,R2
+    // timestamp of the last forwarded report (monotonic, ms)
+    long long   last_send_ms   = 0;
+    long long   now_ms() const;
+
+    // lazy-output gate state (conservative profile)
+    std::uint8_t  last_out[32] = {};
+    std::uint8_t  last_out_len = 0;
+    long long     last_out_ms  = 0;
+
+        Profile     profile;
     std::string evdev_path;          // gamepad event node path
     std::string touchpad_path;       // touchpad event node path (if found)
     std::string motion_path;         // motion event node path (if found)
@@ -70,6 +91,9 @@ public:
     /// devices, and accept output (rumble/lightbar) from the bridge socket.
     void enable_bridge(BridgeServer* bridge) noexcept { bridge_ = bridge; }
 
+    /// Enable the conservative input gate on all (and future) slots.
+    void set_conservative_gate(bool on);
+
     /// Apply a DS4 output report (id 0x05) received from the gadget shim.
     /// Called from the bridge thread — guards against main-thread slot churn.
     void apply_bridge_output(const std::uint8_t* data, std::size_t len);
@@ -85,6 +109,7 @@ private:
     void close_slot(const std::string& evdev_path);
 
     BridgeServer* bridge_ = nullptr;
+    bool conservative_ = false;
     std::mutex    bridge_out_mtx_; // bridge output cb vs close_slot/scan races
     std::unordered_map<std::string, ControllerSlot> slots_;
 };
