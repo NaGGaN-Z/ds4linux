@@ -12,6 +12,10 @@ inline constexpr std::string_view kVersion = "0.1.0";
 
 // ── IPC ──────────────────────────────────────────────────────────────────────
 inline constexpr std::string_view kSocketPath = "/run/ds4linux.sock";
+
+// Gadget bridge (E3 Phase 2): binary stream socket daemon <-> gadget-shim.
+// Separate from the JSON GUI socket by design (see proton-ds bridge spec).
+inline constexpr std::string_view kBridgeSocketPath = "/run/ds4linux-bridge.sock";
 inline constexpr std::uint32_t    kIpcMaxMessageBytes = 64 * 1024; // 64 KiB
 
 // ── USB Vendor / Product IDs ─────────────────────────────────────────────────

@@ -1,6 +1,7 @@
 #pragma once
 // ds4linux::daemon — Physical input device abstraction (libevdev + hidraw)
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -47,6 +48,10 @@ public:
     /// Connection type (USB / BT).
     [[nodiscard]] ConnectionType connection() const noexcept;
 
+    /// Pad MAC address from evdev uniq ("aa:bb:cc:dd:ee:ff"), 6 bytes;
+    /// zero-filled when unavailable. hid-playstation fills uniq on USB too.
+    [[nodiscard]] std::array<std::uint8_t, 6> mac() const;
+
     /// Read one event from the device.  Returns false if no event is pending.
     /// Calls `handler` for every input_event consumed.
     using EventHandler = std::function<void(std::uint16_t type,
@@ -61,6 +66,14 @@ public:
     /// Set lightbar color via hidraw.
     bool set_lightbar(std::uint8_t r, std::uint8_t g, std::uint8_t b);
 
+    /// Stage-only variants: update the combined DualSense output state
+    /// WITHOUT transmitting; flush_output() sends ONE combined report.
+    /// Use when several fields change per frame (gradients) — one report
+    /// per frame instead of one per setter (visible flicker otherwise).
+    void stage_lightbar(std::uint8_t r, std::uint8_t g, std::uint8_t b);
+    void stage_rumble(std::uint8_t heavy, std::uint8_t light);
+    bool flush_output();
+
     /// Set rumble motors via hidraw.
     bool set_rumble(std::uint8_t heavy, std::uint8_t light);
 
@@ -70,6 +83,9 @@ public:
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
+
+    // Transport-aware DualSense output writer (combined persistent report).
+    bool send_dualsense_output();
 };
 
 } // namespace ds4linux::daemon

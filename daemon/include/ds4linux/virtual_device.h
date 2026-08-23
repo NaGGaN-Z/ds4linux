@@ -35,6 +35,18 @@ struct DS4InputState {
     bool ps       = false;    // PS/Home button
     bool touchpad = false;    // Touchpad click
 
+    // Touch points (from physical touchpad evdev node, 12-bit sensor coords).
+    // Two slots max — the DS4 report protocol carries exactly two points
+    // (bytes 35-38 and 39-42); the DualSense sensor reports two as well.
+    struct TouchPoint {
+        bool occupied = false; // MT slot has a finger (per-slot tracking id >= 0)
+        std::uint8_t id = 0;
+        std::uint16_t x = 0;
+        std::uint16_t y = 0;
+    };
+    TouchPoint touch[2];
+    bool touch_down = false; // BTN_TOUCH level (sensor truth): any contact
+
     std::uint8_t l2 = 0;     // L2 trigger analog (0–255)
     std::uint8_t r2 = 0;     // R2 trigger analog (0–255)
 };
@@ -64,6 +76,13 @@ public:
 
     /// Pack the DS4 input state into an HID report and dispatch via UHID.
     void send_report(const DS4InputState& state);
+
+    /// Pack state into a 64-byte DS4 USB input report WITHOUT dispatch.
+    /// Used by the gadget-bridge path (report goes to the socket instead
+    /// of UHID). Counters are per-session state owned by the caller.
+    static void pack_input_report(const DS4InputState& s, std::uint8_t out[64],
+                                  std::uint8_t& frame_counter,
+                                  std::uint8_t& touch_counter);
 
     /// Read and process pending UHID output/feature events.
     /// Call this when the UHID fd is readable.
