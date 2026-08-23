@@ -328,7 +328,7 @@ void VirtualDevice::pack_input_report(const DS4InputState& s,
     //   bytes 35-38: touch point 1 — [35] bit7=1 no touch / bits0-6 id,
     //                [36] X low 8, [37] X high 4 | Y low 4, [38] Y high 8
     //   bytes 39-42: touch point 2 (unused, marked inactive)
-    report[33] = 0x00;
+    report[33] = 0x01; // num_touch_reports: hid-playstation parses this as the COUNT of touch packets (0x00 silences the touchpad node; games read fingers from 35+ regardless)
     report[34] = touch_counter++;
     if (s.touch_active) {
         report[35] = s.touch_id & 0x7F;
