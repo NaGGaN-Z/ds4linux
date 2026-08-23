@@ -331,7 +331,11 @@ void VirtualDevice::pack_input_report(const DS4InputState& s,
     report[33] = 0x01; // num_touch_reports: hid-playstation parses this as the COUNT of touch packets (0x00 silences the touchpad node; games read fingers from 35+ regardless)
     report[34] = touch_counter++;
     if (s.touch_active) {
-        report[35] = s.touch_id & 0x7F;
+        // Stable finger id: the DS5 sensor runs a lifetime monotonic touch
+        // counter (grows past 100+, wraps at 0x7F) — passing it through makes
+        // libinput see a brand-new finger every frame ("touch jump" discards).
+        // DS4 semantics: any constant low id while the finger is down.
+        report[35] = 0x01;
         report[36] = static_cast<std::uint8_t>(s.touch_x & 0xFF);
         report[37] = static_cast<std::uint8_t>(((s.touch_y & 0x0F) << 4) | ((s.touch_x >> 8) & 0x0F));
         report[38] = static_cast<std::uint8_t>((s.touch_y >> 4) & 0xFF);

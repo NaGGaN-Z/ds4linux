@@ -48,6 +48,9 @@ Rgb8 hsv_to_rgb(float h, float s, float v) {
 
 namespace ds4linux::daemon {
 
+// U-1 touch forensics: env DS4_TOUCH_TRACE=1 enables [tt] lines on stderr
+static bool g_touch_trace = ::getenv("DS4_TOUCH_TRACE") != nullptr;
+
 // ── Conservative input gate ────────────────────────────────────────────────
 // Byte offsets inside the packed DS4 HID input report (report id 0x01):
 //   buttons+hat block: 4..9 (exact diff — no noise there)
@@ -482,18 +485,38 @@ void DeviceManager::translate_events() {
                     if (type == EV_ABS) {
                         switch (code) {
                         case ABS_MT_POSITION_X:
+                            // DS5 sensor 0..1919 == DS4 field — pass through
                             s.touch_x = static_cast<std::uint16_t>(value & 0x0FFF);
                             break;
                         case ABS_MT_POSITION_Y:
-                            s.touch_y = static_cast<std::uint16_t>(value & 0x0FFF);
+                            // DS5 sensor Y is 0..1079; the DS4 report field
+                            // (and hid-playstation DS4 node) is 0..941 —
+                            // rescale, else vertical drifts and jumps
+                            s.touch_y = static_cast<std::uint16_t>(
+                                (static_cast<std::int64_t>(value < 0 ? 0 : value)
+                                 * 941 + 539) / 1079);
                             break;
                         case ABS_MT_TRACKING_ID:
-                            s.touch_active = (value >= 0);
-                            if (value >= 0) s.touch_id = static_cast<std::uint8_t>(value & 0x7F);
+                            if (g_touch_trace) std::cerr << "[tt] TRACKING_ID " << value << std::endl;
+                            // Hysteresis: the DS5 sensor emits TRACKING_ID=-1
+                            // BEFORE BTN_TOUCH=0 at the end of a stroke, and
+                            // emits the next id BEFORE BTN_TOUCH=1 at the
+                            // start. Trust ONLY BTN_TOUCH for the up/down
+                            // edge; the id alone must not drop the finger
+                            // mid-stroke (it did -> slot churn -> libinput
+                            // "touch jump" discards -> jerky cursor).
+                            if (value >= 0) {
+                                s.touch_id = static_cast<std::uint8_t>(value & 0x7F);
+                                if (s.touch_down) s.touch_active = true;
+                            }
                             break;
                         }
                     } else if (type == EV_KEY) {
-                        if (code == BTN_TOUCH)      s.touch_active = (value != 0);
+                        if (code == BTN_TOUCH) {
+                            if (g_touch_trace) std::cerr << "[tt] BTN_TOUCH " << value << std::endl;
+                            s.touch_active = (value != 0);
+                            s.touch_down = (value != 0);
+                        }
                         else if (code == BTN_LEFT)  s.touchpad     = (value != 0); // touchpad click
                     }
 

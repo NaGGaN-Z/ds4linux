@@ -37,6 +37,7 @@ struct DS4InputState {
 
     // Touch point 1 (from physical touchpad evdev node, 12-bit sensor coords)
     bool touch_active = false;
+    bool touch_down = false; // BTN_TOUCH level (sensor truth); touch_active is the debounced report state
     std::uint8_t touch_id = 0;
     std::uint16_t touch_x = 0;
     std::uint16_t touch_y = 0;
